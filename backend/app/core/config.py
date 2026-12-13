@@ -6,6 +6,7 @@ class Settings(BaseSettings):
     """Application configuration loaded from environment variables or .env."""
 
     database_url: str = "postgresql://user:password@localhost:5432/agentvault"
+    redis_url: str = "redis://localhost:6379"
     secret_key: str = "dev-secret-key-change-in-production"
     environment: str = "development"
 

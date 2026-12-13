@@ -1,12 +1,11 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.database.models import Run, Workflow
 from app.database.session import get_db
 from app.schemas.run import RunOut
-from app.services.execution_stub import simulate_run_execution
 
 router = APIRouter()
 
@@ -75,12 +74,12 @@ def list_workflow_runs(
 
 
 @router.post("/runs/{run_id}/execute", response_model=RunOut)
-def execute_run(
+async def execute_run(
     run_id: int,
-    background_tasks: BackgroundTasks,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> Run:
-    """Dispatch a queued Run to the background execution stub."""
+    """Dispatch a queued Run to the ARQ Redis worker queue."""
     run = db.query(Run).filter(Run.id == run_id).first()
     if run is None:
         raise HTTPException(
@@ -93,10 +92,16 @@ def execute_run(
             detail=f"Run cannot be executed from status '{run.status}'",
         )
 
+    arq_pool = getattr(request.app.state, "arq_pool", None)
+    if arq_pool is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Redis queue is unavailable",
+        )
+
+    await arq_pool.enqueue_job("execute_run_task", run.id)
     run.status = "running"
     run.started_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(run)
-
-    background_tasks.add_task(simulate_run_execution, run.id)
     return run
