@@ -5,7 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Application configuration loaded from environment variables or .env."""
 
-    database_url: str = "sqlite:///./agentvault.db"
+    database_url: str = "postgresql://user:password@localhost:5432/agentvault"
     secret_key: str = "dev-secret-key-change-in-production"
     environment: str = "development"
 
