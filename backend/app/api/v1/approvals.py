@@ -1,0 +1,87 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+
+from app.api.v1.workspaces import get_current_user
+from app.database.models import Approval, User, Workflow
+from app.database.session import get_db
+from app.schemas.approval import ApprovalCreate, ApprovalOut
+
+router = APIRouter()
+
+
+@router.post(
+    "/workflows/{workflow_id}/approvals",
+    response_model=ApprovalOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def record_approval(
+    workflow_id: int,
+    payload: ApprovalCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Approval:
+    """Record an approve/reject decision for a workflow awaiting approval."""
+    workflow = db.query(Workflow).filter(Workflow.id == workflow_id).first()
+    if workflow is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workflow not found",
+        )
+
+    if not workflow.requires_approval or workflow.status != "awaiting_approval":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Approval decision is only allowed when requires_approval is true "
+                "and workflow status is 'awaiting_approval'"
+            ),
+        )
+
+    workflow.status = "approved" if payload.decision == "approved" else "rejected"
+
+    approval = Approval(
+        workflow_id=workflow_id,
+        decision=payload.decision,
+        decided_by=current_user.id,
+        reason=payload.reason,
+    )
+    db.add(approval)
+    db.commit()
+    db.refresh(approval)
+    return approval
+
+
+@router.get("/workflows/{workflow_id}/approvals", response_model=list[ApprovalOut])
+def list_workflow_approvals(
+    workflow_id: int,
+    db: Session = Depends(get_db),
+) -> list[Approval]:
+    """List all approval records for a workflow."""
+    workflow = db.query(Workflow).filter(Workflow.id == workflow_id).first()
+    if workflow is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workflow not found",
+        )
+
+    return (
+        db.query(Approval)
+        .filter(Approval.workflow_id == workflow_id)
+        .order_by(Approval.id.asc())
+        .all()
+    )
+
+
+@router.get("/approvals/{approval_id}", response_model=ApprovalOut)
+def get_approval(
+    approval_id: int,
+    db: Session = Depends(get_db),
+) -> Approval:
+    """Retrieve a single approval record by ID."""
+    approval = db.query(Approval).filter(Approval.id == approval_id).first()
+    if approval is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Approval not found",
+        )
+    return approval
