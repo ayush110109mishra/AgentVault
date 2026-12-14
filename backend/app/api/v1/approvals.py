@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.v1.workspaces import get_current_user
-from app.database.models import Approval, User, Workflow
+from app.database.models import Approval, Event, Run, User, Workflow
 from app.database.session import get_db
 from app.schemas.approval import ApprovalCreate, ApprovalOut
 
@@ -58,6 +58,17 @@ def record_approval(
         reason=payload.reason,
     )
     db.add(approval)
+
+    existing_runs = db.query(Run).filter(Run.workflow_id == workflow_id).all()
+    for run in existing_runs:
+        db.add(
+            Event(
+                run_id=run.id,
+                event_type=payload.decision,
+                detail=payload.reason,
+            )
+        )
+
     db.commit()
     db.refresh(approval)
     return approval
