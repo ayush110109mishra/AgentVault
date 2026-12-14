@@ -86,6 +86,18 @@ async def execute_run(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Run not found",
         )
+
+    workflow = db.query(Workflow).filter(Workflow.id == run.workflow_id).first()
+    if (
+        workflow is not None
+        and workflow.requires_approval
+        and workflow.status != "approved"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot execute: workflow requires approval and has not been approved",
+        )
+
     if run.status != "queued":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

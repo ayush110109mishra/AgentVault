@@ -28,13 +28,25 @@ def record_approval(
             detail="Workflow not found",
         )
 
-    if not workflow.requires_approval or workflow.status != "awaiting_approval":
+    if not workflow.requires_approval:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "Approval decision is only allowed when requires_approval is true "
-                "and workflow status is 'awaiting_approval'"
-            ),
+            detail="Workflow does not require approval",
+        )
+
+    existing_approval = (
+        db.query(Approval).filter(Approval.workflow_id == workflow_id).first()
+    )
+    if existing_approval is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Workflow already has an approval decision",
+        )
+
+    if workflow.status != "awaiting_approval":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Workflow is not awaiting approval",
         )
 
     workflow.status = "approved" if payload.decision == "approved" else "rejected"
