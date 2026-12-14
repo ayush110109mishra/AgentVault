@@ -1,9 +1,10 @@
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from app.database.models import Event, Run, Workflow
+from app.database.models import AuditLog, Event, Run, Workflow
 from app.database.session import get_db
 from app.schemas.run import RunOut
 
@@ -127,7 +128,11 @@ async def execute_run(
 
 
 @router.post("/runs/{run_id}/cancel", response_model=RunOut)
-def cancel_run(run_id: int, db: Session = Depends(get_db)) -> Run:
+def cancel_run(
+    run_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> Run:
     """Request cooperative cancellation of a queued or running Run."""
     run = db.query(Run).filter(Run.id == run_id).first()
     if run is None:
@@ -141,11 +146,22 @@ def cancel_run(run_id: int, db: Session = Depends(get_db)) -> Run:
             detail=f"Cannot cancel run in status '{run.status}'",
         )
 
+    request_id = getattr(request.state, "request_id", None) or str(uuid4())
     run.cancel_requested = True
     db.add(
         Event(
             run_id=run.id,
             event_type="cancel_requested",
+            detail="Cancellation requested by user",
+        )
+    )
+    db.add(
+        AuditLog(
+            user_id=None,
+            action="run.cancel",
+            resource_type="run",
+            resource_id=str(run.id),
+            request_id=request_id,
             detail="Cancellation requested by user",
         )
     )
@@ -155,7 +171,11 @@ def cancel_run(run_id: int, db: Session = Depends(get_db)) -> Run:
 
 
 @router.post("/runs/{run_id}/pause", response_model=RunOut)
-def pause_run(run_id: int, db: Session = Depends(get_db)) -> Run:
+def pause_run(
+    run_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> Run:
     """Mark a running Run as paused.
 
     Cooperative/best-effort pause: true mid-execution CPU/process freezing is
@@ -174,11 +194,22 @@ def pause_run(run_id: int, db: Session = Depends(get_db)) -> Run:
             detail=f"Cannot pause run in status '{run.status}'",
         )
 
+    request_id = getattr(request.state, "request_id", None) or str(uuid4())
     run.status = "paused"
     db.add(
         Event(
             run_id=run.id,
             event_type="paused",
+            detail="Run paused (cooperative)",
+        )
+    )
+    db.add(
+        AuditLog(
+            user_id=None,
+            action="run.pause",
+            resource_type="run",
+            resource_id=str(run.id),
+            request_id=request_id,
             detail="Run paused (cooperative)",
         )
     )
@@ -188,7 +219,11 @@ def pause_run(run_id: int, db: Session = Depends(get_db)) -> Run:
 
 
 @router.post("/runs/{run_id}/resume", response_model=RunOut)
-def resume_run(run_id: int, db: Session = Depends(get_db)) -> Run:
+def resume_run(
+    run_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> Run:
     """Resume a paused Run back to 'running'."""
     run = db.query(Run).filter(Run.id == run_id).first()
     if run is None:
@@ -202,11 +237,22 @@ def resume_run(run_id: int, db: Session = Depends(get_db)) -> Run:
             detail=f"Cannot resume run in status '{run.status}'",
         )
 
+    request_id = getattr(request.state, "request_id", None) or str(uuid4())
     run.status = "running"
     db.add(
         Event(
             run_id=run.id,
             event_type="resumed",
+            detail="Run resumed by user",
+        )
+    )
+    db.add(
+        AuditLog(
+            user_id=None,
+            action="run.resume",
+            resource_type="run",
+            resource_id=str(run.id),
+            request_id=request_id,
             detail="Run resumed by user",
         )
     )

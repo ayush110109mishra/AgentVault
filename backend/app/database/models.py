@@ -24,6 +24,7 @@ class User(Base):
     )
 
 
+
 class Workspace(Base):
     """Workspace model owned by a User."""
 
@@ -37,6 +38,7 @@ class Workspace(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
 
 
 class WorkspaceMember(Base):
@@ -76,6 +78,7 @@ class Agent(Base):
     )
 
 
+
 class Workflow(Base):
     """Workflow submission record."""
 
@@ -96,6 +99,7 @@ class Workflow(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
 
 
 class Run(Base):
@@ -159,3 +163,25 @@ class Event(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
+
+class AuditLog(Base):
+    """Durable audit log entry with traceable request ID."""
+
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True, index=True
+    )
+    action: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    resource_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    resource_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    detail: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
