@@ -1,9 +1,10 @@
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from app.database.models import Run, Workflow
+from app.database.models import AuditLog, Event, Run, Workflow
 from app.database.session import get_db
 from app.schemas.run import RunOut
 
@@ -86,6 +87,18 @@ async def execute_run(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Run not found",
         )
+
+    workflow = db.query(Workflow).filter(Workflow.id == run.workflow_id).first()
+    if (
+        workflow is not None
+        and workflow.requires_approval
+        and workflow.status != "approved"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot execute: workflow requires approval and has not been approved",
+        )
+
     if run.status != "queued":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -102,6 +115,147 @@ async def execute_run(
     await arq_pool.enqueue_job("execute_run_task", run.id)
     run.status = "running"
     run.started_at = datetime.now(timezone.utc)
+    db.add(
+        Event(
+            run_id=run.id,
+            event_type="queued_for_execution",
+            detail="Run dispatched to ARQ worker queue",
+        )
+    )
+    db.commit()
+    db.refresh(run)
+    return run
+
+
+@router.post("/runs/{run_id}/cancel", response_model=RunOut)
+def cancel_run(
+    run_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> Run:
+    """Request cooperative cancellation of a queued or running Run."""
+    run = db.query(Run).filter(Run.id == run_id).first()
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Run not found",
+        )
+    if run.status not in ("queued", "running"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot cancel run in status '{run.status}'",
+        )
+
+    request_id = getattr(request.state, "request_id", None) or str(uuid4())
+    run.cancel_requested = True
+    db.add(
+        Event(
+            run_id=run.id,
+            event_type="cancel_requested",
+            detail="Cancellation requested by user",
+        )
+    )
+    db.add(
+        AuditLog(
+            user_id=None,
+            action="run.cancel",
+            resource_type="run",
+            resource_id=str(run.id),
+            request_id=request_id,
+            detail="Cancellation requested by user",
+        )
+    )
+    db.commit()
+    db.refresh(run)
+    return run
+
+
+@router.post("/runs/{run_id}/pause", response_model=RunOut)
+def pause_run(
+    run_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> Run:
+    """Mark a running Run as paused.
+
+    Cooperative/best-effort pause: true mid-execution CPU/process freezing is
+    not implemented; this marks pause intent and prevents the worker from
+    marking the run as completed while paused.
+    """
+    run = db.query(Run).filter(Run.id == run_id).first()
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Run not found",
+        )
+    if run.status != "running":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot pause run in status '{run.status}'",
+        )
+
+    request_id = getattr(request.state, "request_id", None) or str(uuid4())
+    run.status = "paused"
+    db.add(
+        Event(
+            run_id=run.id,
+            event_type="paused",
+            detail="Run paused (cooperative)",
+        )
+    )
+    db.add(
+        AuditLog(
+            user_id=None,
+            action="run.pause",
+            resource_type="run",
+            resource_id=str(run.id),
+            request_id=request_id,
+            detail="Run paused (cooperative)",
+        )
+    )
+    db.commit()
+    db.refresh(run)
+    return run
+
+
+@router.post("/runs/{run_id}/resume", response_model=RunOut)
+def resume_run(
+    run_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> Run:
+    """Resume a paused Run back to 'running'."""
+    run = db.query(Run).filter(Run.id == run_id).first()
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Run not found",
+        )
+    if run.status != "paused":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot resume run in status '{run.status}'",
+        )
+
+    request_id = getattr(request.state, "request_id", None) or str(uuid4())
+    run.status = "running"
+    db.add(
+        Event(
+            run_id=run.id,
+            event_type="resumed",
+            detail="Run resumed by user",
+        )
+    )
+    db.add(
+        AuditLog(
+            user_id=None,
+            action="run.resume",
+            resource_type="run",
+            resource_id=str(run.id),
+            request_id=request_id,
+            detail="Run resumed by user",
+        )
+    )
     db.commit()
     db.refresh(run)
     return run

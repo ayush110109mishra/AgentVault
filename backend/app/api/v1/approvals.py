@@ -1,8 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.v1.workspaces import get_current_user
-from app.database.models import Approval, User, Workflow
+from app.database.models import Approval, AuditLog, Event, Run, User, Workflow
 from app.database.session import get_db
 from app.schemas.approval import ApprovalCreate, ApprovalOut
 
@@ -17,6 +19,7 @@ router = APIRouter()
 def record_approval(
     workflow_id: int,
     payload: ApprovalCreate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Approval:
@@ -28,13 +31,25 @@ def record_approval(
             detail="Workflow not found",
         )
 
-    if not workflow.requires_approval or workflow.status != "awaiting_approval":
+    if not workflow.requires_approval:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "Approval decision is only allowed when requires_approval is true "
-                "and workflow status is 'awaiting_approval'"
-            ),
+            detail="Workflow does not require approval",
+        )
+
+    existing_approval = (
+        db.query(Approval).filter(Approval.workflow_id == workflow_id).first()
+    )
+    if existing_approval is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Workflow already has an approval decision",
+        )
+
+    if workflow.status != "awaiting_approval":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Workflow is not awaiting approval",
         )
 
     workflow.status = "approved" if payload.decision == "approved" else "rejected"
@@ -46,6 +61,29 @@ def record_approval(
         reason=payload.reason,
     )
     db.add(approval)
+
+    existing_runs = db.query(Run).filter(Run.workflow_id == workflow_id).all()
+    for run in existing_runs:
+        db.add(
+            Event(
+                run_id=run.id,
+                event_type=payload.decision,
+                detail=payload.reason,
+            )
+        )
+
+    request_id = getattr(request.state, "request_id", None) or str(uuid4())
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="workflow.approve" if payload.decision == "approved" else "workflow.reject",
+            resource_type="workflow",
+            resource_id=str(workflow_id),
+            request_id=request_id,
+            detail=payload.reason,
+        )
+    )
+
     db.commit()
     db.refresh(approval)
     return approval
