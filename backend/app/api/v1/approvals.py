@@ -4,11 +4,32 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.v1.workspaces import get_current_user
-from app.database.models import Approval, AuditLog, Event, Run, User, Workflow
+from app.database.models import Approval, AuditLog, Event, Run, User, Workflow, WorkspaceMember
 from app.database.session import get_db
 from app.schemas.approval import ApprovalCreate, ApprovalOut
 
 router = APIRouter()
+
+
+def _require_workspace_membership(
+    db: Session, workflow: Workflow, current_user: User
+) -> None:
+    """Ensure current_user belongs to the workflow's workspace if workspace-scoped."""
+    if workflow.workspace_id is None:
+        return
+    membership = (
+        db.query(WorkspaceMember)
+        .filter(
+            WorkspaceMember.workspace_id == workflow.workspace_id,
+            WorkspaceMember.user_id == current_user.id,
+        )
+        .first()
+    )
+    if membership is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this workspace's workflows",
+        )
 
 
 @router.post(
@@ -30,6 +51,8 @@ def record_approval(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Workflow not found",
         )
+
+    _require_workspace_membership(db, workflow, current_user)
 
     if not workflow.requires_approval:
         raise HTTPException(
@@ -93,6 +116,7 @@ def record_approval(
 def list_workflow_approvals(
     workflow_id: int,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> list[Approval]:
     """List all approval records for a workflow."""
     workflow = db.query(Workflow).filter(Workflow.id == workflow_id).first()
@@ -101,6 +125,8 @@ def list_workflow_approvals(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Workflow not found",
         )
+
+    _require_workspace_membership(db, workflow, current_user)
 
     return (
         db.query(Approval)
@@ -114,6 +140,7 @@ def list_workflow_approvals(
 def get_approval(
     approval_id: int,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> Approval:
     """Retrieve a single approval record by ID."""
     approval = db.query(Approval).filter(Approval.id == approval_id).first()
@@ -122,4 +149,9 @@ def get_approval(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Approval not found",
         )
+
+    workflow = db.query(Workflow).filter(Workflow.id == approval.workflow_id).first()
+    if workflow is not None:
+        _require_workspace_membership(db, workflow, current_user)
+
     return approval

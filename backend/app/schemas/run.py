@@ -11,6 +11,7 @@ class RunOut(BaseModel):
     id: int
     workflow_id: int
     status: str
+    cancel_requested: bool = False
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     result_summary: Optional[str] = None
