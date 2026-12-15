@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.database.models import Agent
@@ -65,3 +65,16 @@ def list_agents(db: Session = Depends(get_db)) -> list[Agent]:
     """List all registered agents, seeding defaults on first access."""
     seed_registered_agents(db)
     return db.query(Agent).order_by(Agent.id.asc()).all()
+
+
+@router.get("/{agent_id}", response_model=AgentOut)
+def get_agent(agent_id: str, db: Session = Depends(get_db)) -> Agent:
+    """Retrieve a single registered agent by its agent_id string, else 404."""
+    seed_registered_agents(db)
+    agent = db.query(Agent).filter(Agent.agent_id == agent_id).first()
+    if agent is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Agent not found",
+        )
+    return agent

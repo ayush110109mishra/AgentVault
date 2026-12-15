@@ -7,11 +7,13 @@ from app.core.security import create_access_token, hash_password, verify_passwor
 from app.database.models import AuditLog, User
 from app.database.session import get_db
 from app.schemas.auth import Token, UserCreate, UserLogin
+from main import limiter
 
 router = APIRouter()
 
 
 @router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)
+@limiter.limit("5/minute")
 def register(
     payload: UserCreate,
     request: Request,
@@ -51,6 +53,7 @@ def register(
 
 
 @router.post("/login", response_model=Token)
+@limiter.limit("5/minute")
 def login(
     payload: UserLogin,
     request: Request,

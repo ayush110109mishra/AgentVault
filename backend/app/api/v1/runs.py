@@ -4,11 +4,36 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from app.database.models import AuditLog, Event, Run, Workflow
+from app.api.v1.workspaces import get_current_user
+from app.database.models import AuditLog, Event, Run, User, Workflow, WorkspaceMember
 from app.database.session import get_db
 from app.schemas.run import RunOut
 
 router = APIRouter()
+
+
+def _verify_workflow_membership(
+    db: Session,
+    workflow: Workflow | None,
+    current_user: User,
+    not_found_detail: str = "Run not found",
+) -> None:
+    """Return 404 if the user does not belong to the workflow's workspace."""
+    if workflow is None or workflow.workspace_id is None:
+        return
+    membership = (
+        db.query(WorkspaceMember)
+        .filter(
+            WorkspaceMember.workspace_id == workflow.workspace_id,
+            WorkspaceMember.user_id == current_user.id,
+        )
+        .first()
+    )
+    if membership is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=not_found_detail,
+        )
 
 
 @router.post(
@@ -16,7 +41,11 @@ router = APIRouter()
     response_model=RunOut,
     status_code=status.HTTP_201_CREATED,
 )
-def create_run(workflow_id: int, db: Session = Depends(get_db)) -> Run:
+def create_run(
+    workflow_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Run:
     """Create a new queued Run record for a workflow."""
     workflow = db.query(Workflow).filter(Workflow.id == workflow_id).first()
     if workflow is None:
@@ -24,6 +53,7 @@ def create_run(workflow_id: int, db: Session = Depends(get_db)) -> Run:
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Workflow not found",
         )
+    _verify_workflow_membership(db, workflow, current_user, "Workflow not found")
     if workflow.status == "awaiting_approval":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -43,7 +73,11 @@ def create_run(workflow_id: int, db: Session = Depends(get_db)) -> Run:
 
 
 @router.get("/runs/{run_id}", response_model=RunOut)
-def get_run(run_id: int, db: Session = Depends(get_db)) -> Run:
+def get_run(
+    run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Run:
     """Retrieve a single Run by ID."""
     run = db.query(Run).filter(Run.id == run_id).first()
     if run is None:
@@ -51,12 +85,16 @@ def get_run(run_id: int, db: Session = Depends(get_db)) -> Run:
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Run not found",
         )
+    workflow = db.query(Workflow).filter(Workflow.id == run.workflow_id).first()
+    _verify_workflow_membership(db, workflow, current_user, "Run not found")
     return run
 
 
 @router.get("/workflows/{workflow_id}/runs", response_model=list[RunOut])
 def list_workflow_runs(
-    workflow_id: int, db: Session = Depends(get_db)
+    workflow_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> list[Run]:
     """List all Run records for a given workflow."""
     workflow = db.query(Workflow).filter(Workflow.id == workflow_id).first()
@@ -65,6 +103,7 @@ def list_workflow_runs(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Workflow not found",
         )
+    _verify_workflow_membership(db, workflow, current_user, "Workflow not found")
 
     return (
         db.query(Run)
@@ -79,6 +118,7 @@ async def execute_run(
     run_id: int,
     request: Request,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> Run:
     """Dispatch a queued Run to the ARQ Redis worker queue."""
     run = db.query(Run).filter(Run.id == run_id).first()
@@ -89,6 +129,7 @@ async def execute_run(
         )
 
     workflow = db.query(Workflow).filter(Workflow.id == run.workflow_id).first()
+    _verify_workflow_membership(db, workflow, current_user, "Run not found")
     if (
         workflow is not None
         and workflow.requires_approval
@@ -132,6 +173,7 @@ def cancel_run(
     run_id: int,
     request: Request,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> Run:
     """Request cooperative cancellation of a queued or running Run."""
     run = db.query(Run).filter(Run.id == run_id).first()
@@ -140,6 +182,8 @@ def cancel_run(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Run not found",
         )
+    workflow = db.query(Workflow).filter(Workflow.id == run.workflow_id).first()
+    _verify_workflow_membership(db, workflow, current_user, "Run not found")
     if run.status not in ("queued", "running"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -157,7 +201,7 @@ def cancel_run(
     )
     db.add(
         AuditLog(
-            user_id=None,
+            user_id=current_user.id,
             action="run.cancel",
             resource_type="run",
             resource_id=str(run.id),
@@ -175,6 +219,7 @@ def pause_run(
     run_id: int,
     request: Request,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> Run:
     """Mark a running Run as paused.
 
@@ -188,6 +233,8 @@ def pause_run(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Run not found",
         )
+    workflow = db.query(Workflow).filter(Workflow.id == run.workflow_id).first()
+    _verify_workflow_membership(db, workflow, current_user, "Run not found")
     if run.status != "running":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -205,7 +252,7 @@ def pause_run(
     )
     db.add(
         AuditLog(
-            user_id=None,
+            user_id=current_user.id,
             action="run.pause",
             resource_type="run",
             resource_id=str(run.id),
@@ -223,6 +270,7 @@ def resume_run(
     run_id: int,
     request: Request,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> Run:
     """Resume a paused Run back to 'running'."""
     run = db.query(Run).filter(Run.id == run_id).first()
@@ -231,6 +279,8 @@ def resume_run(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Run not found",
         )
+    workflow = db.query(Workflow).filter(Workflow.id == run.workflow_id).first()
+    _verify_workflow_membership(db, workflow, current_user, "Run not found")
     if run.status != "paused":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -248,7 +298,7 @@ def resume_run(
     )
     db.add(
         AuditLog(
-            user_id=None,
+            user_id=current_user.id,
             action="run.resume",
             resource_type="run",
             resource_id=str(run.id),

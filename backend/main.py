@@ -9,6 +9,12 @@ import uuid
 from arq import create_pool
 from arq.connections import RedisSettings
 from fastapi import FastAPI, Request
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
+from slowapi.util import get_remote_address
+
+limiter = Limiter(key_func=get_remote_address, default_limits=["60/minute"])
 
 from app.api.v1 import api_v1_router
 from app.api.v1.audit import router as audit_router
@@ -70,6 +76,10 @@ app = FastAPI(
     description="AgentVault FastAPI Backend",
     lifespan=lifespan,
 )
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
 
 app.include_router(health_router, prefix="/api", tags=["health"])
 app.include_router(auth_router, prefix="/api/v1/auth", tags=["auth"])
