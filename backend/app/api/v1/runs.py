@@ -1,7 +1,7 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.v1.workspaces import get_current_user
@@ -70,6 +70,25 @@ def create_run(
     db.commit()
     db.refresh(run)
     return run
+
+
+@router.get("/runs/stale", response_model=list[RunOut])
+def list_stale_runs(
+    threshold_minutes: int = Query(default=10, ge=1),
+    db: Session = Depends(get_db),
+) -> list[Run]:
+    """Internal diagnostic endpoint listing runs stuck in 'running' past threshold_minutes."""
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=threshold_minutes)
+    return (
+        db.query(Run)
+        .filter(
+            Run.status == "running",
+            Run.started_at.isnot(None),
+            Run.started_at < cutoff,
+        )
+        .order_by(Run.started_at.asc())
+        .all()
+    )
 
 
 @router.get("/runs/{run_id}", response_model=RunOut)
@@ -153,9 +172,44 @@ async def execute_run(
             detail="Redis queue is unavailable",
         )
 
-    await arq_pool.enqueue_job("execute_run_task", run.id)
-    run.status = "running"
-    run.started_at = datetime.now(timezone.utc)
+    # Atomically claim the queued run before awaiting enqueue_job to prevent
+    # concurrent execute calls from dispatching duplicate worker jobs.
+    claimed_rows = (
+        db.query(Run)
+        .filter(Run.id == run.id, Run.status == "queued")
+        .update(
+            {"status": "running", "started_at": datetime.now(timezone.utc)},
+            synchronize_session=False,
+        )
+    )
+    db.commit()
+    if claimed_rows == 0:
+        db.refresh(run)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Run cannot be executed from status '{run.status}'",
+        )
+
+    try:
+        await arq_pool.enqueue_job("execute_run_task", run.id)
+    except Exception as exc:
+        db.refresh(run)
+        run.status = "dispatch_failed"
+        run.result_summary = f"Queue dispatch failed: {exc}"
+        db.add(
+            Event(
+                run_id=run.id,
+                event_type="dispatch_failed",
+                detail=str(exc),
+            )
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to dispatch run to worker queue",
+        ) from exc
+
+    db.refresh(run)
     db.add(
         Event(
             run_id=run.id,

@@ -12,9 +12,12 @@ router = APIRouter()
 
 
 def _require_workspace_membership(
-    db: Session, workflow: Workflow, current_user: User
+    db: Session,
+    workflow: Workflow,
+    current_user: User,
+    require_owner: bool = False,
 ) -> None:
-    """Ensure current_user belongs to the workflow's workspace if workspace-scoped."""
+    """Ensure current_user belongs to the workflow's workspace (and optionally is owner)."""
     if workflow.workspace_id is None:
         return
     membership = (
@@ -29,6 +32,11 @@ def _require_workspace_membership(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have access to this workspace's workflows",
+        )
+    if require_owner and membership.role != "owner":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only workspace owners can approve or reject workflows",
         )
 
 
@@ -52,7 +60,7 @@ def record_approval(
             detail="Workflow not found",
         )
 
-    _require_workspace_membership(db, workflow, current_user)
+    _require_workspace_membership(db, workflow, current_user, require_owner=True)
 
     if not workflow.requires_approval:
         raise HTTPException(
@@ -126,7 +134,7 @@ def list_workflow_approvals(
             detail="Workflow not found",
         )
 
-    _require_workspace_membership(db, workflow, current_user)
+    _require_workspace_membership(db, workflow, current_user, require_owner=True)
 
     return (
         db.query(Approval)
@@ -152,6 +160,6 @@ def get_approval(
 
     workflow = db.query(Workflow).filter(Workflow.id == approval.workflow_id).first()
     if workflow is not None:
-        _require_workspace_membership(db, workflow, current_user)
+        _require_workspace_membership(db, workflow, current_user, require_owner=True)
 
     return approval
